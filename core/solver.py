@@ -189,7 +189,7 @@ def calculate_denominations(ledger_balance: float):
 
     # Pembulatan kelipatan 100 terdekat
     target_fisik = int(round(ledger_balance / 100.0) * 100)
-    selisih = target_fisik - ledger_balance
+    selisih = round(target_fisik - ledger_balance, 2)
 
     sub_thousand = target_fisik % 1000
     target_notes = target_fisik - sub_thousand

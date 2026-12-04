@@ -210,3 +210,148 @@ def find_matching_file(available_files: dict, op_dt, day: int, month: str):
                 return fname, fbytes
 
     return None, None
+
+
+MONTH_ALIAS_MAP = {
+    "JANUARI": 1, "JAN": 1,
+    "FEBRUARI": 2, "FEB": 2,
+    "MARET": 3, "MAR": 3,
+    "APRIL": 4, "APR": 4,
+    "MEI": 5,
+    "JUNI": 6, "JUN": 6,
+    "JULI": 7, "JUL": 7,
+    "AGUSTUS": 8, "AGU": 8, "AGS": 8,
+    "SEPTEMBER": 9, "SEPT": 9, "SEP": 9,
+    "OKTOBER": 10, "OKT": 10,
+    "NOVEMBER": 11, "NOV": 11,
+    "DESEMBER": 12, "DES": 12,
+}
+
+
+def parse_ledger_date(ledger_date_str: str):
+    """
+    Mengurai string tanggal ledger menjadi objek datetime, atau None jika tidak valid.
+    """
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(ledger_date_str, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def extract_date_from_filename(fname: str, default_year: int = None):
+    """
+    Mengekstrak tanggal opname dari nama file template (mis. 'OPNAME KASIR 9 NOVEMBER 2026 PASURUAN.xlsx').
+    Mengembalikan: (opname_dt, day, full_month_name) atau (None, None, None).
+    """
+    months_pattern = "|".join(sorted(MONTH_ALIAS_MAP.keys(), key=len, reverse=True))
+    regex = re.compile(rf"(?<!\d)(\d{{1,2}})[\s\-_]+({months_pattern})(?:[\s\-_]+(\d{{4}}))?(?!\d)")
+    match = regex.search(fname.upper())
+    if not match:
+        return None, None, None
+
+    day = int(match.group(1))
+    month_token = match.group(2)
+    month_num = MONTH_ALIAS_MAP.get(month_token)
+    year = int(match.group(3)) if match.group(3) else default_year
+
+    if not month_num or not year:
+        return None, None, None
+
+    try:
+        opname_dt = datetime(year, month_num, day)
+    except ValueError:
+        return None, None, None
+
+    return opname_dt, day, MONTH_NAMES_ID[month_num]
+
+
+def match_files_to_pivot(available_files: dict, pivot_data: dict, max_holiday_gap: int = 4):
+    """
+    Mencocokkan file template Excel terhadap data pivot dengan 2 tahap:
+    1. Exact T-1 (tanggal data = tanggal opname - 1 hari).
+    2. Fallback akhir pekan / hari libur (data terbaru yang belum diklaim dengan selisih 2..max_holiday_gap hari).
+    Mengembalikan: (matches_sorted_chronologically, unmatched_files)
+    """
+    parsed_ledger = {}
+    for ledger_str in pivot_data:
+        dt = parse_ledger_date(ledger_str)
+        if dt is not None:
+            parsed_ledger[dt] = ledger_str
+
+    default_year = next(iter(parsed_ledger)).year if parsed_ledger else None
+
+    file_entries = []
+    for fname, fbytes in available_files.items():
+        op_dt, day, month = extract_date_from_filename(fname, default_year)
+        file_entries.append({
+            "file_name": fname,
+            "bytes": fbytes,
+            "opname_dt": op_dt,
+            "day": day,
+            "month": month,
+        })
+
+    # Urutkan file yang memiliki tanggal secara kronologis agar pencocokan deterministik
+    dated_entries = sorted(
+        [e for e in file_entries if e["opname_dt"] is not None],
+        key=lambda e: (e["opname_dt"], e["file_name"]),
+    )
+    undated_entries = [e for e in file_entries if e["opname_dt"] is None]
+
+    claimed_dates = set()
+    matched_by_name = {}
+
+    # Pass 1: Exact T-1
+    for entry in dated_entries:
+        target_ledger_dt = entry["opname_dt"] - timedelta(days=1)
+        if target_ledger_dt in parsed_ledger and target_ledger_dt not in claimed_dates:
+            ledger_str = parsed_ledger[target_ledger_dt]
+            claimed_dates.add(target_ledger_dt)
+            matched_by_name[entry["file_name"]] = {
+                **entry,
+                "ledger_date": ledger_str,
+                "div_records": pivot_data[ledger_str],
+            }
+
+    # Pass 2: Fallback akhir pekan / hari libur (2..max_holiday_gap hari sebelumnya)
+    for entry in dated_entries:
+        if entry["file_name"] in matched_by_name:
+            continue
+        op_dt = entry["opname_dt"]
+        candidates = [
+            d for d in parsed_ledger
+            if d not in claimed_dates and 2 <= (op_dt - d).days <= max_holiday_gap
+        ]
+        if candidates:
+            best_dt = max(candidates)
+            ledger_str = parsed_ledger[best_dt]
+            claimed_dates.add(best_dt)
+            matched_by_name[entry["file_name"]] = {
+                **entry,
+                "ledger_date": ledger_str,
+                "div_records": pivot_data[ledger_str],
+            }
+
+    # Fallback: jika hanya ada 1 file dan 1 tanggal pivot dan belum ada yang cocok
+    if not matched_by_name and len(available_files) == 1 and len(pivot_data) == 1:
+        entry = file_entries[0]
+        ledger_str, div_records = next(iter(pivot_data.items()))
+        matched_by_name[entry["file_name"]] = {
+            **entry,
+            "ledger_date": ledger_str,
+            "div_records": div_records,
+        }
+
+    matches = sorted(
+        matched_by_name.values(),
+        key=lambda m: (m["opname_dt"] or datetime.max, m["file_name"]),
+    )
+    unmatched_files = [
+        e["file_name"]
+        for e in (dated_entries + undated_entries)
+        if e["file_name"] not in matched_by_name
+    ]
+
+    return matches, unmatched_files
