@@ -187,3 +187,26 @@ def get_opname_date_info(ledger_date_str: str):
     pattern = f"{day} {month} {year}"
 
     return opname_dt, day, month, pattern
+
+
+def find_matching_file(available_files: dict, op_dt, day: int, month: str):
+    """
+    Mencocokkan berkas template Excel berdasarkan tanggal opname dengan batas angka
+    agar tanggal satu digit (mis. '7 NOVEMBER') tidak cocok dengan '17 NOVEMBER' atau '27 NOVEMBER'.
+    """
+    if day is None or not month:
+        return None, None
+
+    month_escaped = re.escape(month.upper())
+    patterns = []
+    if op_dt is not None:
+        patterns.append(rf"(?<!\d)0?{day}[\s\-_]+{month_escaped}[\s\-_]+{op_dt.year}(?!\d)")
+    patterns.append(rf"(?<!\d)0?{day}[\s\-_]+{month_escaped}(?!\w)")
+
+    for pat in patterns:
+        regex = re.compile(pat)
+        for fname, fbytes in available_files.items():
+            if regex.search(fname.upper()):
+                return fname, fbytes
+
+    return None, None
