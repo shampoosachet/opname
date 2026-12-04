@@ -11,7 +11,7 @@ import re
 import pandas as pd
 import streamlit as st
 
-from core.parser import parse_pivot_text, parse_pivot_file, get_opname_date_info, find_matching_file
+from core.parser import parse_pivot_text, parse_pivot_file, match_files_to_pivot
 from core.excel_updater import update_workbook_with_data
 
 st.set_page_config(
@@ -105,8 +105,8 @@ if "results" not in st.session_state:
     st.session_state.results = {}
 if "processed_files" not in st.session_state:
     st.session_state.processed_files = {}
-if "unmatched_dates" not in st.session_state:
-    st.session_state.unmatched_dates = []
+if "unmatched_files" not in st.session_state:
+    st.session_state.unmatched_files = []
 
 # Layout Utama Streamlit: Sidebar kiri untuk input, area utama untuk preview & eksekusi
 with st.sidebar:
@@ -178,43 +178,29 @@ if btn_process:
         else:
             new_results = {}
             new_processed = {}
-            unmatched_dates = []
 
-            # Proses setiap tanggal di pivot data
-            for ledger_date, div_records in pivot_data.items():
-                op_dt, day, month, _ = get_opname_date_info(ledger_date)
+            matches, unmatched_files = match_files_to_pivot(available_files, pivot_data)
 
-                # Cari berkas yang cocok dengan tanggal opname
-                matched_name, matched_bytes = find_matching_file(available_files, op_dt, day, month)
-
-                # Fallback: jika hanya ada 1 tanggal dan 1 file
-                if not matched_name and len(pivot_data) == 1 and len(available_files) == 1:
-                    matched_name = list(available_files.keys())[0]
-                    matched_bytes = list(available_files.values())[0]
-
-                label = f"{day} {month} (Data: {ledger_date})" if day else ledger_date
-                if matched_name and matched_bytes:
-                    updated_bytes, preview_rows = update_workbook_with_data(matched_bytes, div_records)
-
-                    new_results[label] = {
-                        "file_name": matched_name,
-                        "rows": preview_rows,
-                        "bytes": updated_bytes,
-                        "ledger_date": ledger_date
-                    }
-                    new_processed[matched_name] = updated_bytes
-                else:
-                    unmatched_dates.append(label)
+            for m in matches:
+                updated_bytes, preview_rows = update_workbook_with_data(m["bytes"], m["div_records"])
+                label = f"{m['day']} {m['month']} (Data: {m['ledger_date']})" if m["day"] else m["ledger_date"]
+                new_results[label] = {
+                    "file_name": m["file_name"],
+                    "rows": preview_rows,
+                    "bytes": updated_bytes,
+                    "ledger_date": m["ledger_date"],
+                }
+                new_processed[m["file_name"]] = updated_bytes
 
             st.session_state.results = new_results
             st.session_state.processed_files = new_processed
-            st.session_state.unmatched_dates = unmatched_dates
+            st.session_state.unmatched_files = unmatched_files
 
 # Tampilkan Hasil Jika Sudah Diproses
-if st.session_state.unmatched_dates:
+if st.session_state.unmatched_files:
     st.warning(
-        "Tanggal berikut tidak memiliki file template yang cocok: "
-        + ", ".join(st.session_state.unmatched_dates)
+        "File template berikut tidak memiliki data tanggal yang cocok di pivot: "
+        + ", ".join(st.session_state.unmatched_files)
     )
 
 if st.session_state.results:
@@ -256,7 +242,10 @@ if st.session_state.results:
                     "Koin": str(r["koin"]),
                     "Kertas": f"{r['kertas']:,}".replace(",", ".") if isinstance(r["kertas"], int) else str(r["kertas"]),
                     "Total Fisik": f"{r['fisik']:,}".replace(",", "."),
-                    "Selisih": f"{r['diff']:+}" if r["diff"] != 0 else "0"
+                    "Selisih": (
+                        "0" if r["diff"] == 0
+                        else (f"{int(r['diff']):+}" if float(r["diff"]).is_integer() else f"{r['diff']:+.2f}")
+                    )
                 })
 
             df_view = pd.DataFrame(table_data)
